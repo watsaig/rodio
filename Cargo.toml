@@ -111,7 +111,8 @@ minimp3 = ["dep:minimp3_fixed"] # MP3
 lewton = ["dep:lewton"]         # Ogg Vorbis
 
 # Alternative channel implementation
-kanal = ["dep:kanal"]
+microphone-kanal = ["recording", "dep:kanal"]
+microphone-mpsc = ["recording"]
 
 [package.metadata.docs.rs]
 all-features = true

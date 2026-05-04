@@ -100,13 +100,15 @@
 
 use core::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(not(feature = "kanal"))]
-use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(feature = "kanal")]
+#[cfg(feature = "microphone-kanal")]
 use kanal::Receiver;
+#[cfg(all(feature = "microphone-mpsc", not(feature = "microphone-kanal")))]
+use std::sync::mpsc::Receiver;
+#[cfg(all(not(feature = "microphone-kanal"), not(feature = "microphone-mpsc")))]
+use std::thread;
 
 use crate::common::assert_error_traits;
 use crate::conversions::SampleTypeConverter;
@@ -188,8 +190,15 @@ pub fn available_inputs() -> Result<Vec<Input>, ListError> {
 /// A microphone input stream that can be used as `Source`.
 pub struct Microphone {
     _stream_handle: cpal::Stream,
-    receiver: Receiver<Sample>,
     config: InputConfig,
+    #[cfg(all(not(feature = "microphone-kanal"), not(feature = "microphone-mpsc")))]
+    buffer: rtrb::Consumer<Sample>,
+    #[cfg(all(not(feature = "microphone-kanal"), not(feature = "microphone-mpsc")))]
+    error_occurred: Arc<AtomicBool>,
+    #[cfg(all(not(feature = "microphone-kanal"), not(feature = "microphone-mpsc")))]
+    poll_interval: Duration,
+    #[cfg(any(feature = "microphone-kanal", feature = "microphone-mpsc"))]
+    receiver: Receiver<Sample>,
 }
 
 impl Source for Microphone {
@@ -225,20 +234,49 @@ impl crate::FixedSource for Microphone {
     }
 }
 
+#[cfg(all(not(feature = "microphone-kanal"), not(feature = "microphone-mpsc")))]
 impl Iterator for Microphone {
     type Item = Sample;
 
     fn next(&mut self) -> Option<Self::Item> {
-        #[cfg(not(feature = "kanal"))]
-        return self.receiver.iter().next();
-        #[cfg(feature = "kanal")]
+        loop {
+            if let Ok(sample) = self.buffer.pop() {
+                return Some(sample);
+            } else if self.error_occurred.load(Ordering::Relaxed) {
+                return None;
+            } else {
+                thread::sleep(self.poll_interval)
+            }
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.buffer.slots(), None)
+    }
+}
+
+#[cfg(all(feature = "microphone-mpsc", not(feature = "microphone-kanal")))]
+impl Iterator for Microphone {
+    type Item = Sample;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.receiver.iter().next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.receiver.iter().size_hint()
+    }
+}
+
+#[cfg(feature = "microphone-kanal")]
+impl Iterator for Microphone {
+    type Item = Sample;
+
+    fn next(&mut self) -> Option<Self::Item> {
         self.receiver.next()
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        #[cfg(not(feature = "kanal"))]
-        return self.receiver.iter().size_hint();
-        #[cfg(feature = "kanal")]
         self.receiver.size_hint()
     }
 }
@@ -262,15 +300,19 @@ impl Microphone {
     fn open(
         device: Device,
         config: InputConfig,
+        #[cfg(all(not(feature = "microphone-kanal"), not(feature = "microphone-mpsc")))]
+        poll_interval: Duration,
         mut error_callback: impl FnMut(cpal::Error) + Send + 'static,
     ) -> Result<Self, OpenError> {
         let timeout = Some(Duration::from_millis(100));
         let hundred_ms_of_samples =
             config.channel_count.get() as u32 * config.sample_rate.get() / 10;
-        #[cfg(not(feature = "kanal"))]
+        #[cfg(all(feature = "microphone-mpsc", not(feature = "microphone-kanal")))]
         let (tx, rx) = std::sync::mpsc::sync_channel::<Sample>(hundred_ms_of_samples as usize);
-        #[cfg(feature = "kanal")]
+        #[cfg(feature = "microphone-kanal")]
         let (tx, rx) = kanal::bounded::<Sample>(hundred_ms_of_samples as usize);
+        #[cfg(all(not(feature = "microphone-kanal"), not(feature = "microphone-mpsc")))]
+        let (mut tx, rx) = rtrb::RingBuffer::<Sample>::new(hundred_ms_of_samples as usize);
         let error_occurred = Arc::new(AtomicBool::new(false));
         let error_callback = {
             let error_occurred = error_occurred.clone();
@@ -288,6 +330,9 @@ impl Microphone {
                         config.stream_config(),
                         move |data, _info| {
                             for sample in SampleTypeConverter::<_, Sample>::new(data.into_iter().copied()) {
+                                #[cfg(all(not(feature = "microphone-kanal"), not(feature = "microphone-mpsc")))]
+                                let _skip_if_player_is_behind = tx.push(sample).is_err();
+                                #[cfg(any(feature = "microphone-kanal", feature = "microphone-mpsc"))]
                                 let _skip_if_player_is_behind = tx.send(sample).is_err();
                             }
                         },
@@ -319,6 +364,13 @@ impl Microphone {
 
         Ok(Microphone {
             _stream_handle: stream,
+            #[cfg(all(not(feature = "microphone-kanal"), not(feature = "microphone-mpsc")))]
+            buffer: rx,
+            #[cfg(all(not(feature = "microphone-kanal"), not(feature = "microphone-mpsc")))]
+            error_occurred: error_occurred,
+            #[cfg(all(not(feature = "microphone-kanal"), not(feature = "microphone-mpsc")))]
+            poll_interval,
+            #[cfg(any(feature = "microphone-kanal", feature = "microphone-mpsc"))]
             receiver: rx,
             config,
         })
