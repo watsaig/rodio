@@ -151,6 +151,8 @@ divan = "0.1.14"
 inquire = "0.9.3"
 symphonia-adapter-fdk-aac = "0.1"
 kuva = { version = "0.1.0", features = ["png"] }
+kanal = "0.1.1"
+rtrb = "0.3.2"
 
 [[bench]]
 name = "effects"
@@ -171,6 +173,10 @@ required-features = ["wav"]
 name = "pipeline"
 harness = false
 required-features = ["wav"]
+
+[[bench]]
+name = "microphone_channels"
+harness = false
 
 [[example]]
 name = "automatic_gain_control"
