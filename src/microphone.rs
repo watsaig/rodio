@@ -100,9 +100,13 @@
 
 use core::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+#[cfg(not(feature = "kanal"))]
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Duration;
+
+#[cfg(feature = "kanal")]
+use kanal::Receiver;
 
 use crate::common::assert_error_traits;
 use crate::conversions::SampleTypeConverter;
@@ -184,7 +188,7 @@ pub fn available_inputs() -> Result<Vec<Input>, ListError> {
 /// A microphone input stream that can be used as `Source`.
 pub struct Microphone {
     _stream_handle: cpal::Stream,
-    receiver: mpsc::Receiver<Sample>,
+    receiver: Receiver<Sample>,
     config: InputConfig,
 }
 
@@ -225,11 +229,17 @@ impl Iterator for Microphone {
     type Item = Sample;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.receiver.iter().next()
+        #[cfg(not(feature = "kanal"))]
+        return self.receiver.iter().next();
+        #[cfg(feature = "kanal")]
+        self.receiver.next()
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.receiver.iter().size_hint()
+        #[cfg(not(feature = "kanal"))]
+        return self.receiver.iter().size_hint();
+        #[cfg(feature = "kanal")]
+        self.receiver.size_hint()
     }
 }
 
@@ -257,7 +267,10 @@ impl Microphone {
         let timeout = Some(Duration::from_millis(100));
         let hundred_ms_of_samples =
             config.channel_count.get() as u32 * config.sample_rate.get() / 10;
-        let (tx, rx) = mpsc::sync_channel::<Sample>(hundred_ms_of_samples as usize);
+        #[cfg(not(feature = "kanal"))]
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Sample>(hundred_ms_of_samples as usize);
+        #[cfg(feature = "kanal")]
+        let (tx, rx) = kanal::bounded::<Sample>(hundred_ms_of_samples as usize);
         let error_occurred = Arc::new(AtomicBool::new(false));
         let error_callback = {
             let error_occurred = error_occurred.clone();
