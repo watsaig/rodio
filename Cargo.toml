@@ -113,6 +113,7 @@ lewton = ["dep:lewton"]         # Ogg Vorbis
 # Alternative channel implementation
 microphone-kanal = ["recording", "dep:kanal"]
 microphone-mpsc = ["recording"]
+microphone-condvar = ["recording"]
 
 [package.metadata.docs.rs]
 all-features = true

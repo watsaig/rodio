@@ -6,7 +6,7 @@ use divan::Bencher;
 use rodio::Sample;
 use rtrb::PopError;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 const CHANNELS: u32 = 2;
@@ -111,6 +111,70 @@ fn rtrb_in_spin_loop(bencher: Bencher, batch_samples: usize) {
                             break;
                         }
                         Err(PopError::Empty) => std::hint::spin_loop(),
+                    }
+                }
+            }
+        });
+
+    done.store(true, Ordering::Release);
+    producer_handle.join().unwrap();
+}
+
+#[divan::bench(sample_count = SAMPLE_COUNT, args = BATCH_SIZES)]
+fn rtrb_condvar(bencher: Bencher, batch_samples: usize) {
+    // attempt at matching the `microphone-condvar` way
+    let cap = mic_queue_capacity();
+    let done = Arc::new(AtomicBool::new(false));
+    let done_prod = done.clone();
+    let data_signal = Arc::new((Mutex::new(()), Condvar::new()));
+    let data_signal_prod = data_signal.clone();
+    let (mut producer, mut consumer) = rtrb::RingBuffer::<Sample>::new(cap);
+
+    let producer_handle = thread::spawn(move || {
+        let mut i = 0usize;
+        loop {
+            if done_prod.load(Ordering::Acquire) {
+                return;
+            }
+            let mut pushed_any = false;
+            for _ in 0..batch_samples {
+                if producer.push(sample_at(i)).is_ok() {
+                    pushed_any = true;
+                }
+                i += 1;
+            }
+            if pushed_any {
+                let (_lock, cvar) = &*data_signal_prod;
+                cvar.notify_one();
+            }
+        }
+    });
+
+    bencher
+        .counter(ItemsCount::new(batch_samples as u32))
+        .bench_local(move || {
+            for _ in 0..batch_samples {
+                'one: loop {
+                    match consumer.pop() {
+                        Ok(s) => {
+                            divan::black_box(s);
+                            break 'one;
+                        }
+                        Err(PopError::Empty) => {
+                            let (lock, cvar) = &*data_signal;
+                            let mut guard = lock.lock().unwrap();
+                            loop {
+                                match consumer.pop() {
+                                    Ok(s) => {
+                                        divan::black_box(s);
+                                        break 'one;
+                                    }
+                                    Err(PopError::Empty) => {
+                                        guard = cvar.wait(guard).unwrap();
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

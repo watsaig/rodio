@@ -582,7 +582,11 @@ where
         Microphone::open(
             self.device.as_ref().expect("DeviceIsSet").0.clone(),
             *self.config.as_ref().expect("ConfigIsSet"),
-            #[cfg(all(not(feature = "microphone-kanal"), not(feature = "microphone-mpsc")))]
+            #[cfg(all(
+                not(feature = "microphone-kanal"),
+                not(feature = "microphone-mpsc"),
+                not(feature = "microphone-condvar"),
+            ))]
             self.poll_interval,
             self.error_callback.clone(),
         )
